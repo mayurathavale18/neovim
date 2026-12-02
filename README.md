@@ -5,6 +5,50 @@
   <a href="https://app.element.io/#/room/#neovim:matrix.org">Chat</a>
 </h1>
 
+## Embedded Python in Neovim
+
+This experimental fork runs Python callbacks inside Neovim with CPython. The
+paired demo loads the same keymap from `init.lua` and `init.py`. Press `,x` in
+either session to toggle the task on the current line.
+
+[![Neovim sessions running init.lua and init.py with the same checked task](docs/python-native/examples/config-comparison/preview.png)](docs/python-native/examples/config-comparison/README.md)
+
+Native Python is opt-in at build time. LuaJIT and the existing `:python3`
+provider remain available. The generated Python bindings currently expose
+reading and replacing the current line. The prototype also supports Python
+keymaps, autocommands, scheduling, `init.py`, and runtime plugins.
+
+[Compare both configs](docs/python-native/examples/config-comparison/README.md) ·
+[Design proposal and benchmark](docs/python-native/DESIGN_PROPOSAL.md) ·
+[Build, test, and contribute](docs/python-native/CONTRIBUTING.md)
+
+### Try the Python demo
+
+Install the [Neovim build prerequisites](BUILD.md#build-prerequisites) and
+CPython development headers and libraries (`python3-dev` on Ubuntu). Run the
+commands from a directory where you want a separate checkout.
+
+```sh
+git clone --branch feat/python-native https://github.com/mayurathavale18/neovim.git nvim-python-native
+cd nvim-python-native
+
+cmake -S cmake.deps -B .deps -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build .deps --parallel 4
+
+scratch=$(mktemp -d)
+cmake -S . -B "$scratch/ON" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DENABLE_PYTHON_NATIVE=ON "-DDEPS_PREFIX=$PWD/.deps/usr"
+cmake --build "$scratch/ON" --target nvim_bin --parallel 4
+
+demo=docs/python-native/examples/config-comparison
+VIMRUNTIME="$PWD/runtime" NVIM_LOG_FILE="$scratch/demo.log" \
+  "$scratch/ON/bin/nvim" --noplugin -i NONE -n --cmd 'let mapleader = ","' \
+  -u "$demo/init.py" -c 'set number cursorline' -c '4' "$demo/workflow.md"
+```
+
+Press `,x` to check the task, then again to uncheck it. Exit with `:qa!` to
+leave the sample file unchanged.
+
 [![Coverity Scan analysis](https://scan.coverity.com/projects/2227/badge.svg)](https://scan.coverity.com/projects/2227)
 [![Packages](https://repology.org/badge/tiny-repos/neovim.svg)](https://repology.org/metapackage/neovim)
 [![Debian CI](https://badges.debian.net/badges/debian/testing/neovim/version.svg)](https://buildd.debian.org/neovim)
