@@ -220,6 +220,7 @@ int readfile(char *fname, char *sfname, linenr_T from, linenr_T lines_to_skip,
   linenr_T lnum = from;
   char *ptr = NULL;              // pointer into read buffer
   char *buffer = NULL;           // read buffer
+  size_t buffer_size = 0;        // allocated size of "buffer"
   char *new_buffer = NULL;       // init to shut up gcc
   char *line_start = NULL;       // init to shut up gcc
   int wasempty;                         // buffer was empty before reading
@@ -272,7 +273,7 @@ int readfile(char *fname, char *sfname, linenr_T from, linenr_T lines_to_skip,
   pos_T orig_start;
   buf_T *old_curbuf;
   char *old_b_ffname;
-  char *old_b_fname;
+  char *old_b_fname = NULL;
   int using_b_ffname;
   int using_b_fname;
   static char *msg_is_a_directory = N_("is a directory");
@@ -301,9 +302,15 @@ int readfile(char *fname, char *sfname, linenr_T from, linenr_T lines_to_skip,
   // point to one of these values.
   old_curbuf = curbuf;
   old_b_ffname = curbuf->b_ffname;
-  old_b_fname = curbuf->b_fname;
   using_b_ffname = (fname == curbuf->b_ffname) || (sfname == curbuf->b_ffname);
   using_b_fname = (fname == curbuf->b_fname) || (sfname == curbuf->b_fname);
+  // Continue with a copy of `b_fname`. Compare by content: a CWD round trip (e.g. ctx_switch enters
+  // a :bcd dir) may reallocate `b_fname`.
+  if (curbuf->b_fname != NULL) {
+    old_b_fname = xstrdup(curbuf->b_fname);
+    fname = fname == curbuf->b_fname ? old_b_fname : fname;
+    sfname = sfname == curbuf->b_fname ? old_b_fname : sfname;
+  }
 
   // don't display the file info for another buffer now
   need_fileinfo = false;
@@ -506,7 +513,7 @@ int readfile(char *fname, char *sfname, linenr_T from, linenr_T lines_to_skip,
             || (using_b_ffname
                 && (old_b_ffname != curbuf->b_ffname))
             || (using_b_fname
-                && (old_b_fname != curbuf->b_fname))) {
+                && !strequal(old_b_fname, curbuf->b_fname))) {
           emsg(_(e_auchangedbuf));
           goto theend;
         }
@@ -578,7 +585,7 @@ int readfile(char *fname, char *sfname, linenr_T from, linenr_T lines_to_skip,
     if (!read_stdin
         && (curbuf != old_curbuf
             || (using_b_ffname && (old_b_ffname != curbuf->b_ffname))
-            || (using_b_fname && (old_b_fname != curbuf->b_fname)))) {
+            || (using_b_fname && !strequal(old_b_fname, curbuf->b_fname)))) {
       emsg(_(e_auchangedbuf));
       if (!read_buffer) {
         close(fd);
@@ -683,7 +690,7 @@ int readfile(char *fname, char *sfname, linenr_T from, linenr_T lines_to_skip,
     // (cd for example) if it invalidates fname or sfname.
     if (!read_stdin && (curbuf != old_curbuf
                         || (using_b_ffname && (old_b_ffname != curbuf->b_ffname))
-                        || (using_b_fname && (old_b_fname != curbuf->b_fname))
+                        || (using_b_fname && !strequal(old_b_fname, curbuf->b_fname))
                         || (fd = os_open(fname, O_RDONLY, 0)) < 0)) {
       no_wait_return--;
       msg_scroll = msg_save;
@@ -937,9 +944,8 @@ retry:
     // up to max_unsigned characters (and other things).
     {
       if (!skip_read) {
-        // Use buffer >= 64K.  Add linerest to double the size if the
-        // line gets very long, to avoid a lot of copying. But don't
-        // read more than 1 Mbyte at a time, so we can be interrupted.
+        // Read at least 64K plus the partial line length, but not more
+        // than 1 Mbyte at a time, so we can be interrupted.
         size = MIN(0x10000 + linerest, 0x100000);
       }
 
@@ -954,21 +960,32 @@ retry:
         *ptr = NL;  // split line by inserting a NL
         size = 1;
       } else if (!skip_read) {
-        for (; size >= 10; size /= 2) {
-          new_buffer = verbose_try_malloc((size_t)size + (size_t)linerest + 1);
-          if (new_buffer) {
+        size_t need = (size_t)size + (size_t)linerest + 1;
+        if (need > buffer_size) {
+          size_t alloc_size = MAX(need, buffer_size * 2);
+          new_buffer = try_malloc(alloc_size);
+          if (new_buffer == NULL) {
+            for (; size >= 10; size /= 2) {
+              alloc_size = (size_t)size + (size_t)linerest + 1;
+              new_buffer = verbose_try_malloc(alloc_size);
+              if (new_buffer) {
+                break;
+              }
+            }
+          }
+          if (new_buffer == NULL) {
+            error = true;
             break;
           }
+          if (linerest) {         // copy characters from the previous buffer
+            memmove(new_buffer, ptr - linerest, (size_t)linerest);
+          }
+          xfree(buffer);
+          buffer = new_buffer;
+          buffer_size = alloc_size;
+        } else if (linerest && ptr - linerest != buffer) {
+          memmove(buffer, ptr - linerest, (size_t)linerest);
         }
-        if (new_buffer == NULL) {
-          error = true;
-          break;
-        }
-        if (linerest) {         // copy characters from the previous buffer
-          memmove(new_buffer, ptr - linerest, (size_t)linerest);
-        }
-        xfree(buffer);
-        buffer = new_buffer;
         ptr = buffer + linerest;
         line_start = buffer;
 
@@ -1984,6 +2001,7 @@ failed:
       msg_scroll = m;
     }
     if (aborting()) {       // autocmds may abort script processing
+      xfree(old_b_fname);
       return FAIL;
     }
   }
@@ -1999,6 +2017,7 @@ theend:
     curbuf->b_ml.ml_mfp->mf_dirty = MF_DIRTY_YES;
   }
 
+  xfree(old_b_fname);
   return retval;
 }
 
@@ -2444,8 +2463,7 @@ bool shorten_buf_fname(buf_T *buf, char *dirname, int force)
   char *p = path_shorten_fname(buf->b_ffname, dirname);
   bool shorten = p != NULL && *p != NUL;
   if (shorten && buf->b_sfname != NULL && strcmp(p, buf->b_sfname) == 0) {
-    // Same name: keep the allocation. Callers (readfile()) alias `b_fname` across autocommands and
-    // check the pointer to detect a rename. Very cool... #41454
+    // Same name: keep the allocation. Callers alias `b_fname` across autocmds. Very cool... #41454
     return false;
   }
 
@@ -2465,7 +2483,7 @@ bool shorten_buf_fname(buf_T *buf, char *dirname, int force)
   return changed;
 }
 
-/// Shortens filenames for all buffers. Schedules a statusline redraw if any name changed.
+/// Shortens filenames for all(!) buffers. Schedules a statusline redraw if any name changed.
 void shorten_fnames(int force)
 {
   char dirname[MAXPATHL];
@@ -3252,7 +3270,7 @@ void buf_reload(buf_T *buf, int orig_mode, bool reload_options)
   if (p_ur < 0 || curbuf->b_ml.ml_line_count <= p_ur) {
     // Save all the text, so that the reload can be undone.
     // Sync first so that this is a separate undo-able action.
-    u_sync(false);
+    u_sync(curbuf, false);
     saved = u_savecommon(curbuf, 0, curbuf->b_ml.ml_line_count + 1, 0, true);
     flags |= READ_KEEP_UNDO;
   }
