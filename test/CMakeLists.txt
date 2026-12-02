@@ -23,6 +23,11 @@ else()
   message(WARNING "disabling unit tests: no Luajit FFI in ${LUA_PRG}")
 endif()
 
+if(ENABLE_PYTHON_NATIVE)
+  set(TEST_PYTHON_NATIVE true)
+else()
+  set(TEST_PYTHON_NATIVE false)
+endif()
 configure_file(
   ${CMAKE_SOURCE_DIR}/test/cmakeconfig/paths.lua.in
   ${CMAKE_BINARY_DIR}/test/cmakeconfig/paths.lua)

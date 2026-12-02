@@ -1,0 +1,69 @@
+name: Native Python
+
+on:
+  push:
+    branches:
+      - feat/python-native
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux-sanitizers:
+    name: Linux ASan/UBSan (native Python ${{ matrix.python_native }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python_native: ['ON', 'OFF']
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:check_initialization_order=1:log_path=${{ github.workspace }}/build/log/asan:intercept_tls_get_addr=0
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1:log_path=${{ github.workspace }}/build/log/ubsan
+      BIN_DIR: ${{ github.workspace }}/.deps/bin
+      CC: clang
+      LOG_DIR: ${{ github.workspace }}/build/log
+      NVIM_LOG_FILE: ${{ github.workspace }}/build/nvim.log
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+
+      - name: Install CPython development headers
+        if: ${{ matrix.python_native == 'ON' }}
+        run: sudo apt-get install -y python3-dev
+
+      - name: Build third-party dependencies
+        run: |
+          cmake -S cmake.deps --preset ci -D CMAKE_BUILD_TYPE=Debug
+          cmake --build .deps
+
+      - name: Configure the sanitizer build
+        env:
+          PYTHON_NATIVE: ${{ matrix.python_native }}
+        run: |
+          mkdir -p "$LOG_DIR"
+          cmake --preset ci -D CMAKE_BUILD_TYPE=Debug -D ENABLE_ASAN_UBSAN=ON \
+            "-DENABLE_PYTHON_NATIVE=$PYTHON_NATIVE"
+
+      - name: Run the native Python regression spec
+        env:
+          TEST_FILE: test/functional/core/python_native_spec.lua
+          TEST_TIMEOUT: 180
+        run: cmake --build build --target functionaltest
+
+      - name: Check for sanitizer reports after test teardown
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -d "$LOG_DIR" ] && [ -n "$(find "$LOG_DIR" -type f -size +0c -print -quit)" ]; then
+            find "$LOG_DIR" -type f -size +0c -print -exec cat {} +
+            exit 1
+          fi

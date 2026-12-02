@@ -929,6 +929,7 @@ pub fn test_config(b: *std.Build) ![]u8 {
         \\M.apple_sysroot = ""
         \\M.translations_enabled = "$ENABLE_TRANSLATIONS" == "ON"
         \\M.is_asan = "$ENABLE_ASAN_UBSAN" == "ON"
+        \\M.python_native_enabled = false
         \\M.is_zig_build = true
         \\M.vterm_test_file = "test/vterm_test_output"
         \\M.test_build_dir = _G.nvim_build_dir -- command line arg

@@ -661,6 +661,7 @@ function M._new_argv(...)
         'PATH',
         'TMPDIR',
         'TSAN_OPTIONS',
+        'UBSAN_OPTIONS',
         'VIMRUNTIME',
         'XDG_DATA_DIRS',
       }) do
