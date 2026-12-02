@@ -2225,6 +2225,12 @@ M.cmds = {
     func = 'ex_py3file',
   },
   {
+    command = 'pynative',
+    flags = bit.bor(RANGE, EXTRA),
+    addr_type = 'ADDR_LINES',
+    func = 'ex_pynative',
+  },
+  {
     command = 'quit',
     flags = bit.bor(BANG, RANGE, COUNT, TRLBAR, BUFLOCK_OK, LOCK_OK),
     addr_type = 'ADDR_WINDOWS',

@@ -1,11 +1,19 @@
 ---@diagnostic disable: no-unknown
--- Generates C code to bridge API <=> Lua.
+-- Generates C API wrappers and metadata.
 
 -- to obtain how the script is invoked, look in build/build.ninja and grep for
 -- "gen_api_dispatch.lua"
 local hashy = require 'gen.hashy'
 local keyset = require('gen.keyset')
 local c_grammar = require('gen.c_grammar')
+
+local python_bridge_outputf
+local python_bindings_outputf
+if arg[1] == '--python-api' then
+  table.remove(arg, 1)
+  python_bridge_outputf = assert(table.remove(arg, 1), '--python-api requires a bridge output path')
+  python_bindings_outputf = assert(table.remove(arg, 1), '--python-api requires a binding output path')
+end
 
 -- output h file with generated dispatch functions (dispatch_wrappers.generated.h)
 local dispatch_outputf = arg[1]
@@ -281,6 +289,10 @@ for _, f in ipairs(shallowcopy(functions)) do
     newf.deprecated_since = 1
     functions[#functions + 1] = newf
   end
+end
+
+if python_bridge_outputf then
+  require('gen.gen_python_api')(functions, python_bridge_outputf, python_bindings_outputf)
 end
 
 --- don't expose internal attributes like "impl_name" in public metadata

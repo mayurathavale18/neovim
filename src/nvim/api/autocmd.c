@@ -28,6 +28,10 @@
 #include "nvim/types_defs.h"
 #include "nvim/vim_defs.h"
 
+#ifdef HAVE_PYTHON_NATIVE
+# include "nvim/python/runtime.h"
+#endif
+
 #include "api/autocmd.c.generated.h"
 
 #define AUCMD_MAX_PATTERNS 256
@@ -40,10 +44,6 @@
   VALIDATE_S((event_nr < NUM_EVENTS), "event", event_str.data.string.data, { \
     or_else; \
   });
-
-// ID for associating autocmds created via nvim_create_autocmd
-// Used to delete autocmds from nvim_del_autocmd
-static int64_t next_autocmd_id = 1;
 
 /// Gets all autocommands matching ALL criteria in the {opts} query.
 ///
@@ -311,6 +311,11 @@ ArrayOf(DictAs(get_autocmds__ret)) nvim_get_autocmds(Dict(get_autocmds) *opts, A
           break;
         case kCallbackExpr:
         case kCallbackNone:
+#ifdef HAVE_PYTHON_NATIVE
+          if (ac->python_callback != NULL) {
+            break;
+          }
+#endif
           abort();
         }
       }
@@ -398,13 +403,12 @@ Integer nvim_create_autocmd(uint64_t channel_id, Object event, Dict(create_autoc
   FUNC_API_FAST
 {
   int64_t autocmd_id = -1;
-  char *desc = NULL;
   char *handler_cmd = NULL;
   Callback handler_fn = CALLBACK_NONE;
 
   Array event_array = unpack_string_or_array(event, "event", true, arena, err);
   if (ERROR_SET(err)) {
-    goto cleanup;
+    return autocmd_id;
   }
 
   VALIDATE_CON((!HAS_KEY(opts, create_autocmd, callback) || !HAS_KEY(opts, create_autocmd,
@@ -448,6 +452,39 @@ Integer nvim_create_autocmd(uint64_t channel_id, Object event, Dict(create_autoc
     });
   }
 
+  autocmd_id = create_autocmd(channel_id, event_array, opts, handler_cmd, &handler_fn, NULL,
+                             arena, err);
+
+cleanup:
+  if (handler_cmd) {
+    XFREE_CLEAR(handler_cmd);
+  } else {
+    callback_free(&handler_fn);
+  }
+  return autocmd_id;
+}
+
+#ifdef HAVE_PYTHON_NATIVE
+int64_t api_create_python_autocmd(Object event, Dict(create_autocmd) *opts, void *callback,
+                                  Arena *arena, Error *err)
+{
+  if (callback == NULL) {
+    return nvim_create_autocmd(VIML_INTERNAL_CALL, event, opts, arena, err);
+  }
+  Array events = unpack_string_or_array(event, "event", true, arena, err);
+  if (ERROR_SET(err)) {
+    return -1;
+  }
+  Callback handler = CALLBACK_NONE;
+  return create_autocmd(VIML_INTERNAL_CALL, events, opts, NULL, &handler, callback, arena, err);
+}
+#endif
+
+static int64_t create_autocmd(uint64_t channel_id, Array event_array, Dict(create_autocmd) *opts,
+                              char *handler_cmd, Callback *handler_fn, void *python_callback,
+                              Arena *arena, Error *err)
+{
+  int64_t autocmd_id = -1;
   int au_group = get_augroup_from_object(opts->group, err);
   if (au_group == AUGROUP_ERROR) {
     goto cleanup;
@@ -474,48 +511,37 @@ Integer nvim_create_autocmd(uint64_t channel_id, Object event, Dict(create_autoc
     goto cleanup;
   });
 
-  if (HAS_KEY(opts, create_autocmd, desc)) {
-    desc = opts->desc.data;
-  }
+  char *desc = HAS_KEY(opts, create_autocmd, desc) ? opts->desc.data : NULL;
 
   VALIDATE_R((event_array.size > 0), "event", {
     goto cleanup;
   });
 
-  autocmd_id = next_autocmd_id++;
-  FOREACH_ITEM(event_array, event_str, {
-    GET_ONE_EVENT(event_nr, event_str, goto cleanup);
-
-    int retval;
-
-    FOREACH_ITEM(patterns, pat, {
+  autocmd_id = autocmd_next_id();
+  for (size_t i = 0; i < event_array.size; i++) {
+    GET_ONE_EVENT(event_nr, event_array.items[i], goto cleanup);
+    for (size_t j = 0; j < patterns.size; j++) {
+      String pat = patterns.items[j].data.string;
+      AutoCmd *ac;
       WITH_SCRIPT_CONTEXT(channel_id, {
-        retval = autocmd_register(autocmd_id,
-                                  event_nr,
-                                  pat.data.string.data,
-                                  (int)pat.data.string.size,
-                                  au_group,
-                                  opts->once,
-                                  opts->nested,
-                                  desc,
-                                  handler_cmd,
-                                  &handler_fn);
+        ac = autocmd_register(autocmd_id, event_nr, pat.data, (int)pat.size,
+                              au_group, opts->once, opts->nested, desc, handler_cmd, handler_fn);
       });
 
-      if (retval == FAIL) {
+      if (ac == NULL) {
         api_set_error(err, kErrorTypeException, "Failed to set autocmd");
         goto cleanup;
       }
-    })
-  });
-
-cleanup:
-  if (handler_cmd) {
-    XFREE_CLEAR(handler_cmd);
-  } else {
-    callback_free(&handler_fn);
+#ifdef HAVE_PYTHON_NATIVE
+      if (python_callback != NULL) {
+        python_native_retain_callback(python_callback);
+        ac->python_callback = python_callback;
+      }
+#endif
+    }
   }
 
+cleanup:
   return autocmd_id;
 }
 

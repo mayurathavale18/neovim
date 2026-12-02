@@ -25,6 +25,10 @@ typedef struct {
   char *desc;               ///< Description for the autocmd
   char *handler_cmd;        ///< Handler Ex command (NULL if handler is a function).
   Callback handler_fn;      ///< Handler callback (ignored if `handler_cmd` is not NULL).
+#ifdef HAVE_PYTHON_NATIVE
+  void *python_callback;    ///< Owned callable in the embedded Python interpreter.
+  bool python_user_autocmd; ///< Use the original User-only Python callback contract.
+#endif
   sctx_T script_ctx;        ///< Script context where it is defined
   bool once;                ///< "One shot": removed after execution
   bool nested;              ///< If autocommands nest here

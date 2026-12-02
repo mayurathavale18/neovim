@@ -187,6 +187,10 @@ enum {
   KEYLEN_PART_MAP = -2,  ///< keylen value for incomplete mapping
 };
 
+#ifdef HAVE_PYTHON_NATIVE
+# include "nvim/python/runtime.h"
+#endif
+
 #include "input.c.generated.h"
 
 static const char e_recursive_mapping[] = N_("E223: Recursive mapping");
@@ -3469,8 +3473,8 @@ bool map_execute_lua(bool may_repeat, bool discard)
   }
 
   const int id = atoi(line_ga.ga_data);
-  const LuaRef ref = map_luaid_get(id);
-  if (ref == LUA_NOREF) {
+  const mapblock_T *mapping = map_callback_find(id);
+  if (mapping == NULL) {
     ga_clear(&line_ga);
     emsg(_(e_lua_mapping_gone));
     return false;
@@ -3479,9 +3483,16 @@ bool map_execute_lua(bool may_repeat, bool discard)
     repeat_luamap = id;
   }
 
+#ifdef HAVE_PYTHON_NATIVE
+  if (mapping->m_python_callback != NULL) {
+    ga_clear(&line_ga);
+    python_native_call_keymap(mapping->m_python_callback);
+    return true;
+  }
+#endif
   Error err = ERROR_INIT;
   Array args = ARRAY_DICT_INIT;
-  nlua_call_ref(ref, NULL, args, kRetNilBool, NULL, &err);
+  nlua_call_ref(mapping->m_luaref, NULL, args, kRetNilBool, NULL, &err);
   if (ERROR_SET(&err)) {
     semsg_multiline("emsg", "E5108: %s", err.msg);
     api_clear_error(&err);

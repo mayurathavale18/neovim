@@ -85,6 +85,10 @@ static mapblock_T *(maphash[MAX_MAPHASH]) = { 0 };
 /// argument when used in a mapping.
 ///
 /// @see mapblock_T
+#ifdef HAVE_PYTHON_NATIVE
+# include "nvim/python/runtime.h"
+#endif
+
 struct map_arguments {
   bool buffer;
   bool expr;
@@ -110,6 +114,7 @@ struct map_arguments {
   char *rhs;  ///< The {rhs} of the mapping.
   size_t rhs_len;
   LuaRef rhs_lua;  ///< lua function as {rhs}
+  void *rhs_python;  ///< Python function as {rhs}
   bool rhs_is_noop;  ///< True when the {rhs} should be <Nop>.
 
   char *orig_rhs;  ///< The original text of the {rhs}.
@@ -117,8 +122,7 @@ struct map_arguments {
   char *desc;  ///< map description
 };
 typedef struct map_arguments MapArguments;
-#define MAP_ARGUMENTS_INIT { false, false, false, false, false, false, false, false, \
-                             { 0 }, 0, { 0 }, 0, NULL, 0, LUA_NOREF, false, NULL, 0, NULL }
+#define MAP_ARGUMENTS_INIT { .rhs_lua = LUA_NOREF }
 
 #include "mapping.c.generated.h"
 
@@ -147,13 +151,23 @@ mapblock_T *get_buf_maphash_list(int state, int c)
   return curbuf->b_maphash[MAP_HASH(state, c)];
 }
 
-/// Finds the Lua mapping whose `m_str` embeds `id`.
-static mapblock_T *map_luaid_scan(mapblock_T *const *mappings, size_t size, int id)
+static bool map_has_python_callback(const mapblock_T *mp)
+{
+#ifdef HAVE_PYTHON_NATIVE
+  return mp->m_python_callback != NULL;
+#else
+  return false;
+#endif
+}
+
+/// Finds the callable mapping whose `m_str` embeds `id`.
+static mapblock_T *map_callback_scan(mapblock_T *const *mappings, size_t size, int id)
 {
   for (size_t i = 0; i < size; i++) {
     for (mapblock_T *mp = mappings[i]; mp != NULL; mp = mp->m_next) {
       // Find `id` in "<K_LUA><id><CR>".
-      if (mp->m_luaref != LUA_NOREF && atoi(mp->m_str + 3) == id) {
+      if ((mp->m_luaref != LUA_NOREF || map_has_python_callback(mp))
+          && atoi(mp->m_str + 3) == id) {
         return mp;
       }
     }
@@ -161,18 +175,30 @@ static mapblock_T *map_luaid_scan(mapblock_T *const *mappings, size_t size, int 
   return NULL;
 }
 
-/// Resolves a Lua-mapping id to its callback.
-///
-/// @return  Lua callback, or LUA_NOREF if the mapping no longer exists.
-LuaRef map_luaid_get(int n)
+/// Resolves an input callback ID to a mapping, or NULL if it was removed.
+const mapblock_T *map_callback_find(int id)
 {
-  mapblock_T *mp = map_luaid_scan(maphash, MAX_MAPHASH, n);
-  mp = mp != NULL ? mp : map_luaid_scan(&first_abbr, 1, n);
+  mapblock_T *mp = map_callback_scan(maphash, MAX_MAPHASH, id);
+  mp = mp != NULL ? mp : map_callback_scan(&first_abbr, 1, id);
   FOR_ALL_BUFFERS(fb) {
-    mp = mp != NULL ? mp : map_luaid_scan(fb->b_maphash, MAX_MAPHASH, n);
-    mp = mp != NULL ? mp : map_luaid_scan(&fb->b_first_abbr, 1, n);
+    mp = mp != NULL ? mp : map_callback_scan(fb->b_maphash, MAX_MAPHASH, id);
+    mp = mp != NULL ? mp : map_callback_scan(&fb->b_first_abbr, 1, id);
   }
-  return mp != NULL ? mp->m_luaref : LUA_NOREF;
+  return mp;
+}
+
+static void map_free_rhs(mapblock_T *mp)
+{
+  NLUA_CLEAR_REF(mp->m_luaref);
+#ifdef HAVE_PYTHON_NATIVE
+  if (mp->m_python_callback != NULL) {
+    python_native_release_callback(mp->m_python_callback);
+    mp->m_python_callback = NULL;
+  }
+#endif
+  xfree(mp->m_str);
+  xfree(mp->m_orig_str);
+  xfree(mp->m_desc);
 }
 
 /// Delete one entry from the abbrlist or maphash[].
@@ -184,14 +210,28 @@ static void mapblock_free(mapblock_T **mpp)
   if (mp->m_alt != NULL) {
     mp->m_alt->m_alt = NULL;
   } else {
-    NLUA_CLEAR_REF(mp->m_luaref);
-    xfree(mp->m_str);
-    xfree(mp->m_orig_str);
-    xfree(mp->m_desc);
+    map_free_rhs(mp);
   }
   *mpp = mp->m_next;
   xfree(mp);
 }
+
+#ifdef HAVE_PYTHON_NATIVE
+/// Remove Python mappings while the interpreter can still release their references.
+void clear_python_keymaps(void)
+{
+  for (size_t i = 0; i < MAX_MAPHASH; i++) {
+    mapblock_T **mpp = &maphash[i];
+    while (*mpp != NULL) {
+      if ((*mpp)->m_python_callback != NULL) {
+        mapblock_free(mpp);
+      } else {
+        mpp = &(*mpp)->m_next;
+      }
+    }
+  }
+}
+#endif
 
 /// put characters to represent the map mode in a string buffer
 ///
@@ -287,6 +327,8 @@ static void showmap(mapblock_T *mp, bool local)
     char *str = nlua_funcref_str(mp->m_luaref, NULL, true);
     msg_puts_hl(str, HLF_8, false);
     xfree(str);
+  } else if (map_has_python_callback(mp)) {
+    msg_puts_hl("<Python callback>", HLF_8, false);
   } else if (mp->m_str[0] == NUL) {
     msg_puts_hl("<Nop>", HLF_8, false);
   } else {
@@ -377,7 +419,7 @@ static void set_maparg_rhs(const char *const orig_rhs, const size_t orig_rhs_len
 {
   mapargs->rhs_lua = rhs_lua;
 
-  if (rhs_lua == LUA_NOREF) {
+  if (rhs_lua == LUA_NOREF && mapargs->rhs_python == NULL) {
     mapargs->orig_rhs_len = orig_rhs_len;
     mapargs->orig_rhs = xcalloc(mapargs->orig_rhs_len + 1, sizeof(char));
     xmemcpyz(mapargs->orig_rhs, orig_rhs, mapargs->orig_rhs_len);
@@ -397,7 +439,7 @@ static void set_maparg_rhs(const char *const orig_rhs, const size_t orig_rhs_len
     }
   } else {
     char tmp_buf[64];
-    // orig_rhs is not used for Lua mappings, but still needs to be a string.
+    // Callable mappings still need a string for orig_rhs.
     mapargs->orig_rhs = xcalloc(1, sizeof(char));
     mapargs->orig_rhs_len = 0;
     // Stores "<K_LUA><lua-mapping-id><CR>" in map_str.
@@ -540,6 +582,9 @@ static mapblock_T *map_add(mapblock_T **map_table, mapblock_T **abbr_table, cons
   mp->m_str = args->rhs;
   mp->m_orig_str = args->orig_rhs;
   mp->m_luaref = args->rhs_lua;
+#ifdef HAVE_PYTHON_NATIVE
+  mp->m_python_callback = args->rhs_python;
+#endif
   mp->m_keylen = (int)strlen(mp->m_keys);
   mp->m_noremap = noremap;
   mp->m_nowait = args->nowait;
@@ -830,14 +875,14 @@ static int buf_do_map(int maptype, MapArguments *args, int mode, bool is_abbrev,
                   if (mp->m_alt != NULL) {
                     mp->m_alt = mp->m_alt->m_alt = NULL;
                   } else {
-                    NLUA_CLEAR_REF(mp->m_luaref);
-                    xfree(mp->m_str);
-                    xfree(mp->m_orig_str);
-                    xfree(mp->m_desc);
+                    map_free_rhs(mp);
                   }
                   mp->m_str = args->rhs;
                   mp->m_orig_str = args->orig_rhs;
                   mp->m_luaref = args->rhs_lua;
+#ifdef HAVE_PYTHON_NATIVE
+                  mp->m_python_callback = args->rhs_python;
+#endif
                   mp->m_noremap = noremap;
                   mp->m_nowait = args->nowait;
                   mp->m_silent = args->silent;
@@ -913,6 +958,11 @@ static int buf_do_map(int maptype, MapArguments *args, int mode, bool is_abbrev,
 
 theend:
   if (mp_result[0] != NULL || mp_result[1] != NULL) {
+#ifdef HAVE_PYTHON_NATIVE
+    if (args->rhs_python != NULL) {
+      python_native_retain_callback(args->rhs_python);
+    }
+#endif
     args->rhs = NULL;
     args->orig_rhs = NULL;
     args->rhs_lua = LUA_NOREF;
@@ -1742,9 +1792,9 @@ int makemap(FILE *fd, buf_T *buf)
           continue;
         }
 
-        // skip Lua mappings and mappings that contain a <SNR> (script-local thing),
+        // skip callable mappings and mappings that contain a <SNR> (script-local thing),
         // they probably don't work when loaded again
-        if (mp->m_luaref != LUA_NOREF) {
+        if (mp->m_luaref != LUA_NOREF || map_has_python_callback(mp)) {
           continue;
         }
         char *p;
@@ -2127,7 +2177,7 @@ static Dict mapblock_fill_dict(const mapblock_T *const mp, const char *lhsrawalt
 
   if (mp->m_luaref != LUA_NOREF) {
     PUT_C(dict, "callback", LUAREF_OBJ(api_new_luaref(mp->m_luaref)));
-  } else {
+  } else if (!map_has_python_callback(mp)) {
     String rhs = cstr_as_string(compatible
                                 ? mp->m_orig_str
                                 : str2special_arena(mp->m_str, false, kNone, arena));
@@ -2216,7 +2266,9 @@ static void get_maparg(typval_T *argvars, typval_T *rettv, int exact)
 
   if (!get_dict) {
     // Return a string.
-    if (rhs != NULL) {
+    if (mp != NULL && map_has_python_callback(mp)) {
+      rettv->vval.v_string = xstrdup("<Python callback>");
+    } else if (rhs != NULL) {
       if (*rhs == NUL) {
         rettv->vval.v_string = xstrdup("<Nop>");
       } else {
@@ -2756,6 +2808,22 @@ void ex_abclear(exarg_T *eap)
 void modify_keymap(uint64_t channel_id, Buffer buffer, int maptype, String mode, String lhs,
                    String rhs, Dict(keymap) *opts, Error *err)
 {
+  modify_keymap_impl(channel_id, buffer, maptype, mode, lhs, rhs, opts, NULL, err);
+}
+
+#ifdef HAVE_PYTHON_NATIVE
+void set_python_keymap(String lhs, void *callback, Error *err)
+{
+  Dict(keymap) opts = { .noremap = true };
+  modify_keymap_impl(VIML_INTERNAL_CALL, -1, MAPTYPE_MAP, cstr_as_string("n"), lhs,
+                     cstr_as_string(""), &opts, callback, err);
+}
+#endif
+
+static void modify_keymap_impl(uint64_t channel_id, Buffer buffer, int maptype, String mode,
+                               String lhs, String rhs, Dict(keymap) *opts, void *python_callback,
+                               Error *err)
+{
   LuaRef lua_funcref = LUA_NOREF;
   bool is_unmap = maptype == MAPTYPE_UNMAP || maptype == MAPTYPE_UNMAP_LHS;
   bool global = (buffer == -1);
@@ -2771,6 +2839,7 @@ void modify_keymap(uint64_t channel_id, Buffer buffer, int maptype, String mode,
   const sctx_T save_current_sctx = api_set_sctx(channel_id);
 
   MapArguments parsed_args = MAP_ARGUMENTS_INIT;
+  parsed_args.rhs_python = python_callback;
   if (opts) {
     parsed_args.nowait = opts->nowait;
     parsed_args.noremap = opts->noremap;

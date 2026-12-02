@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #ifdef ENABLE_ASAN_UBSAN
 # include <sanitizer/asan_interface.h>
 # ifndef MSWIN
@@ -140,6 +141,10 @@ enum {
   EDIT_TAG = 3,    // tag name argument given, use tagname
   EDIT_QF = 4,     // start in quickfix mode
 };
+
+#ifdef HAVE_PYTHON_NATIVE
+# include "nvim/python/runtime.h"
+#endif
 
 #include "main.c.generated.h"
 
@@ -471,6 +476,12 @@ int main(int argc, char **argv)
     p_lpl = false;
   }
 
+#ifdef HAVE_PYTHON_NATIVE
+  if (!python_native_init()) {
+    os_exit(1);
+  }
+#endif
+
   // Execute --cmd arguments.
   exe_pre_commands(&params);
 
@@ -721,9 +732,23 @@ void os_exit(int r)
     ui_flush();
   }
 
+#ifdef HAVE_PYTHON_NATIVE
+  python_native_stop_scheduling();
+#endif
+
   if (!event_teardown() && r == 0) {
     r = 1;  // Exit with error if main_loop did not teardown gracefully.
   }
+
+#ifdef HAVE_PYTHON_NATIVE
+  autocmd_clear_python();
+  clear_python_keymaps();
+  const int python_status = python_native_finalize();
+  if (python_status < 0 && r == 0) {
+    r = 1;
+  }
+#endif
+
   if (ui_client_channel_id) {
 #ifdef HAVE_TERMIOS_H
     // Sometimes the final output to TTY can be lost (at least on FreeBSD).
@@ -763,6 +788,9 @@ void getout(int exitval)
 {
   assert(!ui_client_channel_id);
   exiting = true;
+#ifdef HAVE_PYTHON_NATIVE
+  python_native_stop_scheduling();
+#endif
 
   // make sure startuptimes have been flushed
   time_finish();
@@ -2114,13 +2142,33 @@ static void do_system_initialization(void)
 #endif
 }
 
+#ifdef HAVE_PYTHON_NATIVE
+/// Source an automatically discovered Python configuration file.
+static bool source_python_init(const char *filename)
+{
+  int32_t mode = os_getperm(filename);
+  if (mode < 0 || !S_ISREG(mode) || !os_file_is_readable(filename)) {
+    return false;
+  }
+  char *path = fix_fname(filename);
+  if (path == NULL) {
+    return false;
+  }
+  vimrc_found(path, "MYVIMRC");
+  python_native_exec_file(path);
+  xfree(path);
+  return true;
+}
+#endif
+
 /// Source vimrc or do other user initialization
 ///
 /// Does one of the following things, stops after whichever succeeds:
 ///
 /// 1. Execution of VIMINIT environment variable.
-/// 2. Sourcing user config file ($XDG_CONFIG_HOME/$NVIM_APPNAME/init.lua or init.vim).
-/// 3. Sourcing other config files ($XDG_CONFIG_DIRS[1]/$NVIM_APPNAME/init.lua or init.vim, …).
+/// 2. Sourcing a config file under $XDG_CONFIG_HOME/$NVIM_APPNAME.
+/// 3. Sourcing a config file under each entry in $XDG_CONFIG_DIRS, using the same priority.
+///    Within each directory, try init.lua, init.vim, then init.py when native Python is enabled.
 /// 4. Execution of EXINIT environment variable.
 ///
 /// @return True if it is needed to attempt to source exrc file according to
@@ -2161,6 +2209,15 @@ static bool do_user_initialization(void)
     return do_exrc;
   }
   xfree(user_vimrc);
+
+#ifdef HAVE_PYTHON_NATIVE
+  char *init_py_path = stdpaths_user_conf_subpath("init.py");
+  bool sourced_python = source_python_init(init_py_path);
+  xfree(init_py_path);
+  if (sourced_python) {
+    return p_exrc;
+  }
+#endif
 
   char *const config_dirs = stdpaths_get_xdg_var(kXDGConfigDirs);
   if (config_dirs != NULL) {
@@ -2218,6 +2275,16 @@ static bool do_user_initialization(void)
         return do_exrc;
       }
       xfree(init_vim);
+#ifdef HAVE_PYTHON_NATIVE
+      char *init_py = concat_fnames_realloc(xmemdupz(dir, dir_len), appname, true);
+      init_py = concat_fnames_realloc(init_py, "init.py", true);
+      sourced_python = source_python_init(init_py);
+      xfree(init_py);
+      if (sourced_python) {
+        xfree(config_dirs);
+        return p_exrc;
+      }
+#endif
     } while (iter != NULL);
     xfree(config_dirs);
   }
@@ -2254,9 +2321,23 @@ static void source_startup_scripts(const mparm_T *const parmp)
     if (strequal(parmp->use_vimrc, "NONE") || strequal(parmp->use_vimrc, "NORC")) {
       // Do nothing.
     } else {
-      if (do_source(parmp->use_vimrc, false, DOSO_NONE, NULL) != OK) {
+      char *expanded = expand_env_save(parmp->use_vimrc);
+      if (expanded != NULL && path_with_extension(expanded, "py")) {
+#ifdef HAVE_PYTHON_NATIVE
+        char *path = fix_fname(expanded);
+        if (path != NULL) {
+          python_native_exec_file(path);
+          xfree(path);
+        } else {
+          semsg(_(e_cannot_read_from_str_2), parmp->use_vimrc);
+        }
+#else
+        emsg(_("Native Python is disabled in this build"));
+#endif
+      } else if (do_source(parmp->use_vimrc, false, DOSO_NONE, NULL) != OK) {
         semsg(_(e_cannot_read_from_str_2), parmp->use_vimrc);
       }
+      xfree(expanded);
     }
   } else if (!silent_mode) {
     do_system_initialization();

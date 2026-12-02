@@ -64,6 +64,9 @@
 #include "nvim/types_defs.h"
 #include "nvim/usercmd.h"
 #include "nvim/vim_defs.h"
+#ifdef HAVE_PYTHON_NATIVE
+# include "nvim/python/runtime.h"
+#endif
 #ifdef USE_CRNL
 # include "nvim/highlight.h"
 #endif
@@ -101,6 +104,12 @@ typedef struct {
 
 typedef kvec_t(SearchPathItem) RuntimeSearchPath;
 typedef kvec_t(char *) CharVec;
+
+typedef enum {
+  kSourceDefault,
+  kSourceLua,
+  kSourcePythonPlugin,
+} SourceMode;
 
 #include "runtime.c.generated.h"
 
@@ -392,6 +401,21 @@ static bool source_callback_vim_lua(int num_fnames, char **fnames, bool all, voi
     }
   }
 
+  return did_one;
+}
+
+/// Source plugin files in language order within the current runtime or package directory.
+static bool source_plugin_files(int num_fnames, char **fnames, bool all, void *cookie)
+{
+  bool did_one = source_callback_vim_lua(num_fnames, fnames, all, cookie);
+#ifdef HAVE_PYTHON_NATIVE
+  for (int i = 0; (all || !did_one) && i < num_fnames; i++) {
+    if (path_with_extension(fnames[i], "py")) {
+      did_one |= do_source_ext(fnames[i], false, DOSO_NONE, NULL, NULL, kSourcePythonPlugin,
+                               NULL) == OK;
+    }
+  }
+#endif
   return did_one;
 }
 
@@ -989,14 +1013,6 @@ int source_runtime_vim_lua(char *name, int flags)
   return do_in_runtimepath(name, flags, source_callback_vim_lua, NULL);
 }
 
-/// Just like source_runtime(), but:
-/// - use "path" instead of 'runtimepath'.
-/// - only source .vim and .lua files
-int source_in_path_vim_lua(char *path, char *name, int flags)
-{
-  return do_in_path_and_pp(path, name, flags, source_callback_vim_lua, NULL);
-}
-
 /// Expand wildcards in "pats" and invoke callback matches.
 ///
 /// @param      num_pat  is number of input patterns.
@@ -1247,7 +1263,7 @@ static int load_pack_plugin(bool opt, char *fname)
   char *pat = xmallocz(len);
 
   vim_snprintf(pat, len, plugpat, ffname);
-  gen_expand_wildcards_and_cb(1, &pat, EW_FILE, true, source_callback_vim_lua, NULL);
+  gen_expand_wildcards_and_cb(1, &pat, EW_FILE, true, source_plugin_files, NULL);
 
   char *cmd = xstrdup("g:did_load_filetypes");
 
@@ -1405,9 +1421,9 @@ void load_plugins(void)
       add_pack_start_dirs();
     }
 
-    // Don't use source_runtime_vim_lua() yet so we can check for :packloadall below.
+    // Use the saved path so we can check for :packloadall below.
     // NB: after calling this "rtp_copy" may have been freed if it wasn't copied.
-    source_in_path_vim_lua(rtp_copy, plugin_pattern, DIP_ALL | DIP_NOAFTER);
+    do_in_path_and_pp(rtp_copy, plugin_pattern, DIP_ALL | DIP_NOAFTER, source_plugin_files, NULL);
     TIME_MSG("loading rtp plugins");
 
     // Only source "start" packages if not done already with a :packloadall
@@ -1418,7 +1434,7 @@ void load_plugins(void)
     }
     TIME_MSG("loading packages");
 
-    source_runtime_vim_lua(plugin_pattern, DIP_ALL | DIP_AFTER);
+    do_in_runtimepath(plugin_pattern, DIP_ALL | DIP_AFTER, source_plugin_files, NULL);
     TIME_MSG("loading after plugins");
   }
 }
@@ -2144,7 +2160,7 @@ static void do_source_str_init(source_cookie_T *sp, const char *str)
 void cmd_source_buffer(const exarg_T *const eap, bool ex_lua)
   FUNC_ATTR_NONNULL_ALL
 {
-  do_source_ext(NULL, false, DOSO_NONE, NULL, eap, ex_lua, NULL);
+  do_source_ext(NULL, false, DOSO_NONE, NULL, eap, ex_lua ? kSourceLua : kSourceDefault, NULL);
 }
 
 /// Executes lines in `str` as Ex commands.
@@ -2161,10 +2177,11 @@ int do_source_str(const char *str, char *traceback_name)
              traceback_name, sourcing_name, sourcing_lnum);
     traceback_name = sname_buf;
   }
-  return do_source_ext(traceback_name, false, DOSO_NONE, NULL, NULL, false, str);
+  return do_source_ext(traceback_name, false, DOSO_NONE, NULL, NULL, kSourceDefault, str);
 }
 
 /// When fname is a .lua file nlua_exec_file() is invoked to source it.
+/// Plugin loading can select embedded Python for a .py file.
 /// Otherwise reads the file `fname` and executes its lines as Ex commands.
 ///
 /// This function may be called recursively!
@@ -2176,15 +2193,17 @@ int do_source_str(const char *str, char *traceback_name)
 /// @param is_vimrc     DOSO_ value
 /// @param ret_sid      if not NULL and we loaded the script before, don't load it again
 /// @param eap          used when sourcing lines from a buffer instead of a file
+/// @param mode         how the caller wants the source executed
 /// @param str          if not NULL, source from the given string
 ///
 /// @return  FAIL if file could not be opened, OK otherwise
 ///
 /// If a scriptitem_T was found or created "*ret_sid" is set to the SID.
 static int do_source_ext(char *const fname, const bool check_other, const int is_vimrc,
-                         int *const ret_sid, const exarg_T *const eap, const bool ex_lua,
+                         int *const ret_sid, const exarg_T *const eap, SourceMode mode,
                          const char *const str)
 {
+  bool ex_lua = mode == kSourceLua;
   source_cookie_T cookie;
   uint8_t *firstline = NULL;
   int retval = FAIL;
@@ -2402,6 +2421,10 @@ static int do_source_ext(char *const fname, const bool check_other, const int is
           || (curbuf->b_fname && path_with_extension(curbuf->b_fname, "lua")))) {
     // Source lines from the current buffer as lua
     nlua_exec_ga(&cookie.buflines, fname_exp);
+#ifdef HAVE_PYTHON_NATIVE
+  } else if (mode == kSourcePythonPlugin) {
+    python_native_exec_plugin(fname_exp);
+#endif
   } else if (si != NULL && si->sn_lua) {
     // Source the file as lua
     nlua_exec_file(fname_exp);
@@ -2496,7 +2519,7 @@ theend:
 /// @param is_vimrc     DOSO_ value
 int do_source(char *fname, bool check_other, int is_vimrc, int *ret_sid)
 {
-  return do_source_ext(fname, check_other, is_vimrc, ret_sid, NULL, false, NULL);
+  return do_source_ext(fname, check_other, is_vimrc, ret_sid, NULL, kSourceDefault, NULL);
 }
 
 /// Checks if the script with the given script ID is a Lua script.

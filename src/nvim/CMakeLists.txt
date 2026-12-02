@@ -55,6 +55,14 @@ if(ENABLE_WASMTIME)
   target_compile_definitions(nvim_bin PRIVATE HAVE_WASMTIME)
 endif()
 
+option(ENABLE_PYTHON_NATIVE "Enable the embedded Python runtime" OFF)
+if(ENABLE_PYTHON_NATIVE)
+  find_package(Python3 3.8 REQUIRED COMPONENTS Development)
+  target_sources(nvim_bin PRIVATE python/runtime.c python/bridge.c)
+  target_link_libraries(nvim_bin PRIVATE Python3::Python)
+  target_compile_definitions(nvim_bin PRIVATE HAVE_PYTHON_NATIVE)
+endif()
+
 # The unit test lib requires LuaJIT; it will be skipped if LuaJIT is missing.
 option(PREFER_LUA "Prefer Lua over LuaJIT in the nvim executable." OFF)
 if(PREFER_LUA)
@@ -601,10 +609,20 @@ endforeach()
 set(NVIM_VERSION_LUA ${PROJECT_BINARY_DIR}/nvim_version.lua)
 configure_file(${GENERATOR_DIR}/nvim_version.lua.in ${NVIM_VERSION_LUA})
 
+if(ENABLE_PYTHON_NATIVE)
+  set(PYTHON_API_BRIDGE ${GENERATED_DIR}/python_api_bridge.generated.h)
+  set(PYTHON_API_BINDINGS ${GENERATED_DIR}/python_api_bindings.generated.h)
+  set(PYTHON_API_DISPATCH_ARGS --python-api ${PYTHON_API_BRIDGE} ${PYTHON_API_BINDINGS})
+  set(PYTHON_API_GENERATOR ${GENERATOR_DIR}/gen_python_api.lua)
+  target_sources(nvim_bin PRIVATE ${PYTHON_API_BRIDGE} ${PYTHON_API_BINDINGS})
+endif()
+
 add_custom_command(
   OUTPUT ${GENERATED_API_DISPATCH} ${EXPORTED_FUNCS_METADATA}
   ${EVAL_FUNCS_METADATA} ${LUA_API_C_BINDINGS} ${GENERATED_KEYSETS_DEFS}
+  ${PYTHON_API_BRIDGE} ${PYTHON_API_BINDINGS}
          COMMAND ${LUA_GEN} ${API_DISPATCH_GENERATOR}
+                         ${PYTHON_API_DISPATCH_ARGS}
                          ${GENERATED_API_DISPATCH}
                          ${EXPORTED_FUNCS_METADATA} ${EVAL_FUNCS_METADATA}
                          ${LUA_API_C_BINDINGS}
@@ -617,6 +635,7 @@ add_custom_command(
     ${API_HEADERS}
     ${MSGPACK_RPC_HEADERS}
     ${API_DISPATCH_GENERATOR}
+    ${PYTHON_API_GENERATOR}
     ${GENERATOR_C_GRAMMAR}
     ${GENERATOR_HASHY}
     ${CMAKE_CURRENT_LIST_DIR}/api/dispatch_deprecated.lua

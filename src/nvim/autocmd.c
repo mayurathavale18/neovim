@@ -64,6 +64,10 @@
 #include "nvim/window.h"
 #include "nvim/winfloat.h"
 
+#ifdef HAVE_PYTHON_NATIVE
+# include "nvim/python/runtime.h"
+#endif
+
 #include "auevents_name_map.generated.h"
 #include "autocmd.c.generated.h"
 
@@ -316,6 +320,13 @@ static void aucmd_del(AutoCmd *ac)
   XFREE_CLEAR(ac->desc);
 
   au_need_clean = true;
+#ifdef HAVE_PYTHON_NATIVE
+  void *callback = ac->python_callback;
+  ac->python_callback = NULL;
+  if (callback != NULL) {
+    python_native_release_callback(callback);
+  }
+#endif
 }
 
 void aucmd_del_for_event_and_group(event_T event, int group)
@@ -980,19 +991,27 @@ int do_autocmd_event(event_T event, const char *pat, bool once, int nested, cons
   return OK;
 }
 
-/// Registers an autocmd. The handler may be a Ex command or callback function, decided by
+/// Allocates the next ID shared by all API-created autocommands.
+int64_t autocmd_next_id(void)
+{
+  static int64_t next_autocmd_id = 1;
+  return next_autocmd_id++;
+}
+
+/// Registers an autocmd. The handler may be an Ex command or callback function, decided by
 /// the `handler_cmd` or `handler_fn` args.
 ///
 /// @param handler_cmd Handler Ex command, or NULL if handler is a function (`handler_fn`).
 /// @param handler_fn Handler function, ignored if `handler_cmd` is not NULL.
-int autocmd_register(int64_t id, event_T event, const char *pat, int patlen, int group, bool once,
-                     bool nested, char *desc, const char *handler_cmd, Callback *handler_fn)
+AutoCmd *autocmd_register(int64_t id, event_T event, const char *pat, int patlen, int group,
+                          bool once, bool nested, char *desc, const char *handler_cmd,
+                          Callback *handler_fn)
 {
   // 0 is not a valid group.
   assert(group != 0);
 
   if (patlen > (int)strlen(pat)) {
-    return FAIL;
+    return NULL;
   }
 
   const int findgroup = group == AUGROUP_ALL ? current_augroup : group;
@@ -1007,7 +1026,7 @@ int autocmd_register(int64_t id, event_T event, const char *pat, int patlen, int
 
     if (buflocal_nr == 0 || buflist_findnr(buflocal_nr) == NULL) {
       semsg(_(e_buffer_nr_invalid_buffer_number), buflocal_nr);
-      return FAIL;
+      return NULL;
     }
     // normalize pat into standard "<buffer>#N" form
     aupat_normalize_buflocal_pat(buflocal_pat, pat, patlen, buflocal_nr);
@@ -1049,7 +1068,7 @@ int autocmd_register(int64_t id, event_T event, const char *pat, int patlen, int
       xfree(reg_pat);
       if (reg_pat == NULL || ap->reg_prog == NULL) {
         xfree(ap);
-        return FAIL;
+        return NULL;
       }
     }
 
@@ -1094,6 +1113,10 @@ int autocmd_register(int64_t id, event_T event, const char *pat, int patlen, int
   AutoCmd *ac = kv_pushp(autocmds[(int)event]);
   ac->pat = ap;
   ac->id = id;
+#ifdef HAVE_PYTHON_NATIVE
+  ac->python_callback = NULL;
+  ac->python_user_autocmd = false;
+#endif
   if (handler_cmd) {
     ac->handler_cmd = xstrdup(handler_cmd);
   } else {
@@ -1107,7 +1130,7 @@ int autocmd_register(int64_t id, event_T event, const char *pat, int patlen, int
   ac->nested = nested;
   ac->desc = desc == NULL ? NULL : xstrdup(desc);
 
-  return OK;
+  return ac;
 }
 
 size_t aucmd_span_pattern(const char *pat, const char **start)
@@ -1970,6 +1993,22 @@ static void aucmd_next(AutoPatCmd *apc)
 /// Executes an autocmd callback function (as opposed to an Ex command).
 static bool au_callback(const AutoCmd *ac, const AutoPatCmd *apc)
 {
+#ifdef HAVE_PYTHON_NATIVE
+  if (ac->python_callback != NULL) {
+    PythonNativeAutocmdEvent event = {
+      .id = ac->id,
+      .name = event_nr2name(apc->event),
+      .match = autocmd_match,
+      .file = apc->afile_orig,
+      .buf = autocmd_bufnr,
+      .win = autocmd_winid,
+      .group = ac->pat->group,
+      .user_only = ac->python_user_autocmd,
+      .data = apc->data,
+    };
+    return python_native_call_autocmd(ac->python_callback, &event);
+  }
+#endif
   Callback callback = ac->handler_fn;
   if (callback.type == kCallbackLua) {
     MAXSIZE_TEMP_DICT(data, 8);
@@ -2443,6 +2482,22 @@ bool autocmd_delete_id(int64_t id)
   return success;
 }
 
+#ifdef HAVE_PYTHON_NATIVE
+/// Release registered Python callables before the interpreter is finalized.
+void autocmd_clear_python(void)
+{
+  FOR_ALL_AUEVENTS(event) {
+    AutoCmdVec *const acs = &autocmds[(int)event];
+    for (size_t i = 0; i < kv_size(*acs); i++) {
+      AutoCmd *ac = &kv_A(*acs, i);
+      if (ac->python_callback != NULL) {
+        aucmd_del(ac);
+      }
+    }
+  }
+}
+#endif
+
 /// Gets an (allocated) string representation of an autocmd command/callback.
 char *aucmd_handler_to_string(AutoCmd *ac)
   FUNC_ATTR_PURE
@@ -2450,6 +2505,11 @@ char *aucmd_handler_to_string(AutoCmd *ac)
   if (ac->handler_cmd) {
     return xstrdup(ac->handler_cmd);
   }
+#ifdef HAVE_PYTHON_NATIVE
+  if (ac->python_callback != NULL) {
+    return xstrdup("<Python callback>");
+  }
+#endif
   return callback_to_string(&ac->handler_fn, NULL);
 }
 

@@ -30,11 +30,13 @@
 #include "nvim/ex_docmd.h"
 #include "nvim/ex_getln.h"
 #include "nvim/fileio.h"
+#include "nvim/garray.h"
 #include "nvim/gettext_defs.h"
 #include "nvim/globals.h"
 #include "nvim/highlight_defs.h"
 #include "nvim/macros_defs.h"
 #include "nvim/mark.h"
+#include "nvim/memline.h"
 #include "nvim/memline_defs.h"
 #include "nvim/memory.h"
 #include "nvim/message.h"
@@ -51,6 +53,11 @@
 #include "nvim/undo.h"
 #include "nvim/vim_defs.h"
 #include "nvim/window.h"
+
+#ifdef HAVE_PYTHON_NATIVE
+# include "nvim/python/bridge.h"
+# include "nvim/python/runtime.h"
+#endif
 
 #include "ex_cmds2.c.generated.h"
 
@@ -75,6 +82,43 @@ void ex_rubydo(exarg_T *eap)
 void ex_python3(exarg_T *eap)
 {
   script_host_execute("python3", eap);
+}
+
+void ex_pynative(exarg_T *eap)
+{
+  if (eap->skip || check_secure()) {
+    return;
+  }
+
+  if (*eap->arg == NUL && eap->addr_count == 0) {
+    emsg(_(e_argreq));
+    return;
+  }
+
+#ifdef HAVE_PYTHON_NATIVE
+  if (*eap->arg != NUL) {
+    python_native_exec(eap->arg, python_native_emit);
+    return;
+  }
+
+  garray_T source = GA_INIT(1, 1024);
+  for (linenr_T line = eap->line1; line <= eap->line2; line++) {
+    const char *text = ml_get(line);
+    // A newline within a buffer line represents a NUL in the original text.
+    if (strchr(text, '\n') != NULL) {
+      ga_clear(&source);
+      emsg(_("Native Python source contains a NUL byte"));
+      return;
+    }
+    ga_concat(&source, text);
+    ga_append(&source, '\n');
+  }
+  ga_append(&source, NUL);
+  python_native_exec(source.ga_data, python_native_emit);
+  ga_clear(&source);
+#else
+  emsg(_("Native Python is disabled in this build"));
+#endif
 }
 
 void ex_py3file(exarg_T *eap)

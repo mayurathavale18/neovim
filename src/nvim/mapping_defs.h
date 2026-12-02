@@ -17,6 +17,9 @@ struct mapblock {
   char *m_str;              ///< mapped to, rhs
   char *m_orig_str;         ///< rhs as entered by the user
   LuaRef m_luaref;          ///< lua function reference as rhs
+#ifdef HAVE_PYTHON_NATIVE
+  void *m_python_callback; ///< Python callable as rhs, shared by alternate keys.
+#endif
   int m_keylen;             ///< strlen(m_keys)
   int m_mode;               ///< valid mode
   int m_simplified;         ///< m_keys was simplified
