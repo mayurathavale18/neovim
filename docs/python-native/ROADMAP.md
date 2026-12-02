@@ -11,7 +11,7 @@ The project aims to embed CPython as an optional runtime alongside LuaJIT and th
 - [x] 06 — Generate native API bindings.
 - [x] 07 — Integrate callbacks, threading, and the event loop.
 - [x] 08 — Support Python configuration and plugins.
-- [ ] 09 — Add benchmarks, sanitizers, regression tests, and CI.
+- [x] 09 — Add benchmarks, sanitizers, regression tests, and CI.
 - [ ] 10 — Prepare a public design proposal and contributor onboarding.
 
 ## Checkpoint 01 completion criteria
