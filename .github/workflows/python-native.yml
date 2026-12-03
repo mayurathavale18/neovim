@@ -3,6 +3,7 @@ name: Native Python
 on:
   push:
     branches:
+      - master
       - feat/python-native
   pull_request:
   workflow_dispatch:

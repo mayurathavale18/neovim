@@ -5,11 +5,12 @@
   <a href="https://app.element.io/#/room/#neovim:matrix.org">Chat</a>
 </h1>
 
-## Embedded Python in Neovim
+## nvim-python-native
 
-This experimental fork runs Python callbacks inside Neovim with CPython. The
-paired demo loads the same keymap from `init.lua` and `init.py`. Press `,x` in
-either session to toggle the task on the current line.
+This independent, experimental [Neovim](https://github.com/neovim/neovim) fork
+runs Python callbacks inside the editor with CPython. The paired demo loads the
+same keymap from `init.lua` and `init.py`. Press `,x` in either session to toggle
+the task on the current line.
 
 [![Neovim sessions running init.lua and init.py with the same checked task](docs/python-native/examples/config-comparison/preview.png)](docs/python-native/examples/config-comparison/README.md)
 
@@ -29,7 +30,7 @@ CPython development headers and libraries (`python3-dev` on Ubuntu). Run the
 commands from a directory where you want a separate checkout.
 
 ```sh
-git clone --branch feat/python-native https://github.com/mayurathavale18/neovim.git nvim-python-native
+git clone https://github.com/mayurathavale18/nvim-python-native.git
 cd nvim-python-native
 
 cmake -S cmake.deps -B .deps -G Ninja -DCMAKE_BUILD_TYPE=Debug

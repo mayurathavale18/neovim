@@ -1,13 +1,13 @@
 # Contributing to native Python in Neovim
 
-The prototype lives on the fork's `feat/python-native` branch. Start with the design proposal for the scope and the architecture notes for the source paths. The build and test steps below are for macOS and Linux. [Experimental branch](https://github.com/mayurathavale18/neovim/tree/feat/python-native) · [Design proposal](DESIGN_PROPOSAL.md) · [Architecture](ARCHITECTURE.md)
+The independent fork's default branch is `master`. Start with the design proposal for the scope and the architecture notes for the source paths. The build and test steps below are for macOS and Linux. [Fork](https://github.com/mayurathavale18/nvim-python-native) · [Design proposal](DESIGN_PROPOSAL.md) · [Architecture](ARCHITECTURE.md)
 
 ## Build with native Python ON and OFF
 
-Clone the experimental branch and run the remaining commands from its repository root.
+Clone the fork and run the remaining commands from its repository root.
 
 ```sh
-git clone --branch feat/python-native https://github.com/mayurathavale18/neovim.git nvim-python-native
+git clone https://github.com/mayurathavale18/nvim-python-native.git
 cd nvim-python-native
 ```
 
@@ -71,4 +71,4 @@ Two other small tasks are worth considering.
 - **Keymap ownership.** Add a test that drops the caller's reference to a Python callable, replaces its mapping, and verifies through `weakref` that the old callable was released. [Keymap implementation](../../src/nvim/mapping.c) · [Keymap architecture](ARCHITECTURE.md#python-keymaps)
 - **Callback error handling.** Queue a Python callback that raises and another that edits the buffer. Check that the error reaches Neovim's messages and that the later callback still runs. [Python runner](../../src/nvim/python/runtime.c) · [Scheduling decision](adr/0005-python-callback-scheduling.md)
 
-Check the fork's issues for overlapping work. In a contribution, include the behavior you exercised, the build modes you tested, and the failing output if you found a regression. [Fork issue tracker](https://github.com/mayurathavale18/neovim/issues)
+In a contribution to the fork, include the behavior you exercised, the build modes you tested, and the failing output if you found a regression.

@@ -1,6 +1,6 @@
 # Native Python runtime roadmap
 
-The project aims to embed CPython as an optional runtime alongside LuaJIT and the existing RPC Python provider. The development branch is `feat/python-native`. The experimental binary is `build/bin/nvim`.
+The fork explores CPython as an optional runtime alongside LuaJIT and the existing RPC Python provider. The default branch is `master`. The experimental binary is `build/bin/nvim`.
 
 - [x] 00 — Set up the development environment and Debug build.
 - [x] 01 — Reverse-engineer Neovim’s Lua integration.
